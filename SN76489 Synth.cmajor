@@ -1,0 +1,961 @@
+// =========================================================================
+// SN76489 Synth (SN76489 PSG + TB-303 Diode Ladder + Juno-60/106 Hybrid)
+// Ported from JSFX to Cmajor
+// =========================================================================
+
+processor SN76489Synth [[ main ]]
+{
+    input event std::midi::Message midiIn;
+    output stream float<2> out;
+
+    // 1. Global Voicing, LFO & SN76489 Master Clock
+    input event float slider1  [[ name: "Voicing Mode",          min: 0,    max: 1,     init: 0,    step: 1,   text: "6-Voice Poly (Juno)|Mono / Unison (303 Glide)" ]];
+    input event float slider2  [[ name: "303 Glide",             min: 0,    max: 500,   init: 35,   step: 1,   unit: "ms" ]];
+    input event float slider3  [[ name: "PSG Master Clock",      min: 0,    max: 1,     init: 0,    step: 1,   text: "NTSC (3.5795 MHz)|PAL (3.5469 MHz)" ]];
+    input event float slider4  [[ name: "Clock Quantize",        min: 0,    max: 1,     init: 0,    step: 1,   text: "Smooth (Fractional)|Hardware Stepped (10-Bit N)" ]];
+    input event float slider5  [[ name: "4-Bit Step Attenuation",min: 0,    max: 1,     init: 1,    step: 1,   text: "Off (Continuous)|On (16-Step 2dB + DC Thump)" ]];
+
+    input event float slider6  [[ name: "LFO Rate",              min: 0.1,  max: 30.0,  init: 4.5,  step: 0.1, unit: "Hz" ]];
+    input event float slider7  [[ name: "LFO Delay Fade-In",     min: 0,    max: 3000,  init: 250,  step: 1,   unit: "ms" ]];
+    input event float slider8  [[ name: "LFO -> PSG Pitch",      min: 0,    max: 100,   init: 8,    step: 1,   unit: "%" ]];
+    input event float slider9  [[ name: "LFO -> 303 Filter",     min: 0,    max: 100,   init: 15,   step: 1,   unit: "%" ]];
+
+    // 2. TI SN76489 PSG Oscillator Bank (3 Tones + LFSR Noise)
+    input event float slider10 [[ name: "Tone 1 Octave",         min: 0,    max: 2,     init: 1,    step: 1,   text: "16' (-1 Oct)|8' (Normal)|4' (+1 Oct)" ]];
+    input event float slider11 [[ name: "Tone 1 Coarse",         min: -24,  max: 24,    init: 0,    step: 1,   unit: "st" ]];
+    input event float slider12 [[ name: "Tone 1 Fine",           min: -50,  max: 50,    init: 0,    step: 1,   unit: "ct" ]];
+    input event float slider13 [[ name: "Tone 1 Level",          min: 0,    max: 100,   init: 85,   step: 1,   unit: "%" ]];
+
+    input event float slider14 [[ name: "Tone 2 Octave",         min: 0,    max: 2,     init: 1,    step: 1,   text: "16' (-1 Oct)|8' (Normal)|4' (+1 Oct)" ]];
+    input event float slider15 [[ name: "Tone 2 Coarse",         min: -24,  max: 24,    init: 0,    step: 1,   unit: "st" ]];
+    input event float slider16 [[ name: "Tone 2 Fine",           min: -50,  max: 50,    init: 6,    step: 1,   unit: "ct" ]];
+    input event float slider17 [[ name: "Tone 2 Level",          min: 0,    max: 100,   init: 70,   step: 1,   unit: "%" ]];
+
+    input event float slider18 [[ name: "Tone 3 Octave",         min: 0,    max: 2,     init: 0,    step: 1,   text: "16' (-1 Oct)|8' (Normal)|4' (+1 Oct)" ]];
+    input event float slider19 [[ name: "Tone 3 Coarse",         min: -24,  max: 24,    init: 0,    step: 1,   unit: "st" ]];
+    input event float slider20 [[ name: "Tone 3 Fine",           min: -50,  max: 50,    init: -6,   step: 1,   unit: "ct" ]];
+    input event float slider21 [[ name: "Tone 3 Level",          min: 0,    max: 100,   init: 65,   step: 1,   unit: "%" ]];
+
+    input event float slider22 [[ name: "Ch 4 LFSR Mode",        min: 0,    max: 1,     init: 0,    step: 1,   text: "White Noise (XOR)|Periodic Pulse (6.67%)" ]];
+    input event float slider23 [[ name: "Ch 4 Shift Rate",       min: 0,    max: 3,     init: 3,    step: 1,   text: "Clock / 512|Clock / 1024|Clock / 2048|Linked to Tone 3" ]];
+    input event float slider24 [[ name: "LFSR Tap Width",        min: 0,    max: 1,     init: 0,    step: 1,   text: "15-Bit (TI SN76489)|16-Bit (Sega VDP)" ]];
+    input event float slider25 [[ name: "Ch 4 Noise Level",      min: 0,    max: 100,   init: 20,   step: 1,   unit: "%" ]];
+
+    // 3. Roland TB-303 ZDF Diode-Ladder Filter
+    input event float slider26 [[ name: "303 Cutoff",            min: 20,   max: 20000, init: 950,  step: 1,   unit: "Hz" ]];
+    input event float slider27 [[ name: "303 Resonance",         min: 0,    max: 100,   init: 58,   step: 1,   unit: "%" ]];
+    input event float slider28 [[ name: "303 Env Mod",           min: 0,    max: 100,   init: 65,   step: 1,   unit: "%" ]];
+    input event float slider29 [[ name: "Env Mod Polarity",      min: 0,    max: 1,     init: 1,    step: 1,   text: "Negative (-)|Positive (+)" ]];
+    input event float slider30 [[ name: "303 Decay",             min: 30,   max: 3000,  init: 280,  step: 1,   unit: "ms" ]];
+    input event float slider31 [[ name: "303 Accent",            min: 0,    max: 100,   init: 55,   step: 1,   unit: "%" ]];
+    input event float slider32 [[ name: "Filter Key Follow",     min: 0,    max: 100,   init: 50,   step: 1,   unit: "%" ]];
+    input event float slider33 [[ name: "Filter Env Source",     min: 0,    max: 1,     init: 0,    step: 1,   text: "303 Decay + Accent|Juno ADSR" ]];
+
+    // 4. Juno Envelope, VCA, Static HPF & Stereo BBD Chorus
+    input event float slider34 [[ name: "Env Attack",            min: 1,    max: 2000,  init: 4,    step: 1,   unit: "ms" ]];
+    input event float slider35 [[ name: "Env Decay",             min: 1,    max: 4000,  init: 320,  step: 1,   unit: "ms" ]];
+    input event float slider36 [[ name: "Env Sustain",           min: 0,    max: 100,   init: 60,   step: 1,   unit: "%" ]];
+    input event float slider37 [[ name: "Env Release",           min: 1,    max: 4000,  init: 240,  step: 1,   unit: "ms" ]];
+    input event float slider38 [[ name: "VCA Mode",              min: 0,    max: 1,     init: 0,    step: 1,   text: "ENV (ADSR)|GATE (Chiptune/303)" ]];
+
+    input event float slider39 [[ name: "Juno Static HPF",       min: 0,    max: 3,     init: 0,    step: 1,   text: "0: Bass Boost|1: 110 Hz|2: 220 Hz|3: 450 Hz" ]];
+    input event float slider40 [[ name: "Juno BBD Chorus",       min: 0,    max: 3,     init: 1,    step: 1,   text: "Off|Mode I|Mode II|Mode I + II" ]];
+    input event float slider41 [[ name: "Master Output",         min: -36,  max: 6,     init: -6,   step: 0.1, unit: "dB" ]];
+
+    let NUM_VOICES   = 6;
+    let OVERSAMPLE   = 8;
+    let POST_OS      = 2;
+    let BBD_LEN      = 8192;
+    let BBD_MASK     = 8191;
+    let PI           = 3.14159265358979323846f;
+    let TWO_PI       = 6.28318530717958647692f;
+
+    using VoiceIdx = wrap<6>;
+    using StackIdx = wrap<32>;
+    using BBDIdx   = wrap<8192>;
+
+    // Parameter state
+    float p_voicing_mono = 0.0f;
+    float p_glide_ms     = 35.0f;
+    float p_pal_clock    = 0.0f;
+    float p_hw_quantize  = 0.0f;
+    float p_step_atten   = 1.0f;
+
+    float p_lfo_rate     = 4.5f;
+    float p_lfo_delay_ms = 250.0f;
+    float p_lfo_pitch    = 8.0f;
+    float p_lfo_flt      = 15.0f;
+
+    float p_t1_oct = 1.0f, p_t1_semi = 0.0f, p_t1_fine = 0.0f, p_t1_lvl = 85.0f;
+    float p_t2_oct = 1.0f, p_t2_semi = 0.0f, p_t2_fine = 6.0f, p_t2_lvl = 70.0f;
+    float p_t3_oct = 0.0f, p_t3_semi = 0.0f, p_t3_fine = -6.0f, p_t3_lvl = 65.0f;
+
+    float p_lfsr_periodic = 0.0f;
+    float p_lfsr_rate     = 3.0f;
+    float p_lfsr_16bit    = 0.0f;
+    float p_n4_lvl        = 20.0f;
+
+    float p_flt_cut    = 950.0f;
+    float p_flt_res    = 58.0f;
+    float p_flt_env    = 65.0f;
+    float p_flt_pol    = 1.0f;
+    float p_flt_dec_ms = 280.0f;
+    float p_flt_acc    = 55.0f;
+    float p_flt_key    = 50.0f;
+    float p_flt_juno   = 0.0f;
+
+    float p_env_atk_ms = 4.0f;
+    float p_env_dec_ms = 320.0f;
+    float p_env_sus    = 60.0f;
+    float p_env_rel_ms = 240.0f;
+    float p_vca_gate   = 0.0f;
+
+    float p_hpf_mode   = 0.0f;
+    float p_chorus     = 1.0f;
+    float p_master_db  = -6.0f;
+
+    // Derived DSP coefficients
+    float srate = 44100.0f;
+    float glide_coeff = 1.0f;
+    float psg_master_clk = 3579545.0f;
+    float psg_tick_rate = 223721.5625f;
+    float lfo_delay_spls = 0.0f;
+    float lfo_pitch_amt = 0.0f;
+    float lfo_flt_amt = 0.0f;
+
+    float t1_semi_off = 0.0f, t1_lvl = 0.85f;
+    float t2_semi_off = 0.06f, t2_lvl = 0.70f;
+    float t3_semi_off = -12.06f, t3_lvl = 0.65f;
+    float n4_lvl = 0.20f;
+
+    float flt_res_norm = 0.58f;
+    float flt_env_depth = 0.65f;
+    float flt_303_dec = 0.01f;
+    float flt_accent_amt = 0.55f;
+    float flt_key_follow = 0.50f;
+
+    float env_atk = 0.01f, env_dec = 0.01f, env_sus = 0.60f, env_rel = 0.01f;
+    float master_gain = 0.5f;
+    float hpf_alpha = 0.99f;
+    float bass_alpha = 0.01f;
+
+    // 8x Oversampling 4-pole Butterworth anti-aliasing decimator coeffs
+    float dec_b0 = 0.0f, dec_b1 = 0.0f, dec_b2 = 0.0f, dec_a1 = 0.0f, dec_a2 = 0.0f;
+
+    // 2x Post-Stage 4th-Order Butterworth Anti-Aliasing Filter (BBD + Master Saturation)
+    float pb0_1 = 0.0f, pb1_1 = 0.0f, pb2_1 = 0.0f, pa1_1 = 0.0f, pa2_1 = 0.0f;
+    float pb0_2 = 0.0f, pb1_2 = 0.0f, pb2_2 = 0.0f, pa1_2 = 0.0f, pa2_2 = 0.0f;
+    float paa1X1L = 0.0f, paa1X2L = 0.0f, paa1Y1L = 0.0f, paa1Y2L = 0.0f;
+    float paa2X1L = 0.0f, paa2X2L = 0.0f, paa2Y1L = 0.0f, paa2Y2L = 0.0f;
+    float paa1X1R = 0.0f, paa1X2R = 0.0f, paa1Y1R = 0.0f, paa1Y2R = 0.0f;
+    float paa2X1R = 0.0f, paa2X2R = 0.0f, paa2Y1R = 0.0f, paa2Y2R = 0.0f;
+
+    // Voice arrays (6 voices)
+    int[6]   v_active;
+    int[6]   v_note;
+    float[6] v_vel;
+    float[6] v_accent;
+    float[6] v_curr_pitch;
+    float[6] v_target_pitch;
+    int[6]   v_age;
+    float[6] v_lfo_timer;
+    float[6] v_lfo_gain;
+    float[6] v_t1_cnt;
+    int[6]   v_t1_ff;
+    float[6] v_t2_cnt;
+    int[6]   v_t2_ff;
+    float[6] v_t3_cnt;
+    int[6]   v_t3_ff;
+    float[6] v_n4_cnt;
+    int[6]   v_lfsr;
+    int[6]   v_n4_bit;
+    float[6] v_dc_x1;
+    float[6] v_dc_y1;
+    float[6] v_s1;
+    float[6] v_s2;
+    float[6] v_s3;
+    float[6] v_s4;
+    float[6] v_dec1_z1;
+    float[6] v_dec1_z2;
+    float[6] v_dec2_z1;
+    float[6] v_dec2_z2;
+    float[6] v_env303;
+    int[6]   v_adsr_stage;
+    float[6] v_adsr_val;
+    float[6] v_vca_smooth;
+    float[6] v_last_q_vca;
+    float[6] v_dc_thump;
+    float[6] v_tolerance;
+
+    int[32] held_stack;
+    int held_count = 0;
+    int voice_counter = 0;
+    float mono_curr_pitch = 60.0f;
+
+    // Global LFO, MIDI, HPF & 2x Oversampled BBD Chorus state
+    float lfo_phase = 0.0f;
+    float midi_bend = 0.0f;
+    float midi_mod  = 0.0f;
+
+    float hpf_x1_L = 0.0f, hpf_y1_L = 0.0f;
+    float hpf_x1_R = 0.0f, hpf_y1_R = 0.0f;
+    float bass_lp_L = 0.0f, bass_lp_R = 0.0f;
+
+    float[8192] bbdBufL;
+    float[8192] bbdBufR;
+    int bbdWrite = 0;
+    float bbdLfo1 = 0.0f;
+    float bbdLfo2 = 0.25f;
+    float bbdLp1L = 0.0f, bbdLp2L = 0.0f;
+    float bbdLp1R = 0.0f, bbdLp2R = 0.0f;
+    float smoothChorusEn = 1.0f;
+    float prevHpfL = 0.0f, prevHpfR = 0.0f;
+
+    // Helper math
+    float msToCoeff (float ms)
+    {
+        return 1.0f - exp (-1.0f / (max (0.2f, ms) * 0.001f * srate));
+    }
+
+    float msToCoeffRate (float ms, float sr)
+    {
+        return 1.0f - exp (-1.0f / (max (0.5f, ms) * 0.001f * sr));
+    }
+
+    float fastTanh (float x)
+    {
+        let xc = max (-10.0f, min (10.0f, x));
+        let ex = exp (2.0f * xc);
+        return (ex - 1.0f) / (ex + 1.0f);
+    }
+
+    // Smooth analog-style triangle wave with slightly rounded peaks
+    float softTriangle (float phase)
+    {
+        let tri = 1.0f - 4.0f * abs (phase - 0.5f);
+        return tri * (1.08f - 0.14f * tri * tri);
+    }
+
+    // 4-point Catmull-Rom cubic interpolation for smooth, click-free BBD delay reads
+    float catmullRom (float ym1, float y0, float yp1, float yp2, float t)
+    {
+        let c0 = y0;
+        let c1 = 0.5f * (yp1 - ym1);
+        let c2 = ym1 - 2.5f * y0 + 2.0f * yp1 - 0.5f * yp2;
+        let c3 = 0.5f * (yp2 - ym1) + 1.5f * (y0 - yp1);
+        return ((c3 * t + c2) * t + c1) * t + c0;
+    }
+
+    float sn4BitAtten (float lvl)
+    {
+        if (lvl <= 0.001f)
+            return 0.0f;
+        let db = 20.0f * log10 (min (1.0f, lvl));
+        var step = int (floor ((-db / 2.0f) + 0.5f));
+        step = max (0, min (15, step));
+        if (step >= 15)
+            return 0.0f;
+        return pow (10.0f, (-2.0f * float (step)) / 20.0f);
+    }
+
+    void updateCoeffs()
+    {
+        srate = float (processor.frequency);
+        glide_coeff = (p_glide_ms <= 1.0f) ? 1.0f : (1.0f - exp (-1.0f / (p_glide_ms * 0.001f * srate)));
+
+        psg_master_clk = (p_pal_clock > 0.5f) ? 3546893.0f : 3579545.0f;
+        psg_tick_rate  = psg_master_clk / 16.0f;
+
+        lfo_delay_spls = p_lfo_delay_ms * 0.001f * srate;
+        lfo_pitch_amt  = (p_lfo_pitch * 0.01f) * 1.5f;
+        lfo_flt_amt    = (p_lfo_flt * 0.01f) * 4800.0f;
+
+        t1_semi_off = (p_t1_oct - 1.0f) * 12.0f + p_t1_semi + p_t1_fine * 0.01f;
+        t1_lvl      = p_t1_lvl * 0.01f;
+
+        t2_semi_off = (p_t2_oct - 1.0f) * 12.0f + p_t2_semi + p_t2_fine * 0.01f;
+        t2_lvl      = p_t2_lvl * 0.01f;
+
+        t3_semi_off = (p_t3_oct - 1.0f) * 12.0f + p_t3_semi + p_t3_fine * 0.01f;
+        t3_lvl      = p_t3_lvl * 0.01f;
+
+        n4_lvl      = p_n4_lvl * 0.01f;
+
+        flt_res_norm   = p_flt_res * 0.01f;
+        flt_env_depth  = (p_flt_env * 0.01f) * ((p_flt_pol > 0.5f) ? 1.0f : -1.0f);
+        flt_303_dec    = msToCoeff (p_flt_dec_ms);
+        flt_accent_amt = p_flt_acc * 0.01f;
+        flt_key_follow = p_flt_key * 0.01f;
+
+        env_atk = msToCoeff (p_env_atk_ms);
+        env_dec = msToCoeff (p_env_dec_ms);
+        env_sus = p_env_sus * 0.01f;
+        env_rel = msToCoeff (p_env_rel_ms);
+
+        master_gain = pow (10.0f, p_master_db / 20.0f);
+
+        let hpf_m = int (floor (p_hpf_mode + 0.5f));
+        let hpf_fc = (hpf_m == 1) ? 110.0f : ((hpf_m == 2) ? 220.0f : ((hpf_m == 3) ? 450.0f : 20.0f));
+        hpf_alpha  = exp (-TWO_PI * hpf_fc / srate);
+        bass_alpha = 1.0f - exp (-TWO_PI * 85.0f / srate);
+
+        // 8x Voice Anti-Aliasing Decimator (Butterworth 2-pole stage @ 0.43 * srate)
+        let os_rate = srate * float (OVERSAMPLE);
+        let dec_fc  = min (19500.0f, srate * 0.43f);
+        let w0_dec  = TWO_PI * dec_fc / os_rate;
+        let cos_dec = cos (w0_dec);
+        let alp_dec = sin (w0_dec) / (2.0f * 0.70710678f);
+        let inv_dec = 1.0f / (1.0f + alp_dec);
+        dec_b0 = ((1.0f - cos_dec) * 0.5f) * inv_dec;
+        dec_b1 = (1.0f - cos_dec) * inv_dec;
+        dec_b2 = dec_b0;
+        dec_a1 = (-2.0f * cos_dec) * inv_dec;
+        dec_a2 = (1.0f - alp_dec) * inv_dec;
+
+        // 2x Post-Stage 4th-Order Butterworth Decimation Filter (BBD Chorus + Master Saturation)
+        let postRate = srate * float (POST_OS);
+        let pw0 = TWO_PI * dec_fc / postRate;
+        let pCosW0 = cos (pw0);
+        let pSinW0 = sin (pw0);
+
+        let pAlpha1 = pSinW0 / (2.0f * 0.5411961f);
+        let pa0_1 = 1.0f + pAlpha1;
+        pb0_1 = ((1.0f - pCosW0) * 0.5f) / pa0_1;
+        pb1_1 = (1.0f - pCosW0) / pa0_1;
+        pb2_1 = pb0_1;
+        pa1_1 = (-2.0f * pCosW0) / pa0_1;
+        pa2_1 = (1.0f - pAlpha1) / pa0_1;
+
+        let pAlpha2 = pSinW0 / (2.0f * 1.3065630f);
+        let pa0_2 = 1.0f + pAlpha2;
+        pb0_2 = ((1.0f - pCosW0) * 0.5f) / pa0_2;
+        pb1_2 = (1.0f - pCosW0) / pa0_2;
+        pb2_2 = pb0_2;
+        pa1_2 = (-2.0f * pCosW0) / pa0_2;
+        pa2_2 = (1.0f - pAlpha2) / pa0_2;
+    }
+
+    // Parameter events
+    event slider1  (float v) { p_voicing_mono = v; updateCoeffs(); }
+    event slider2  (float v) { p_glide_ms = v; updateCoeffs(); }
+    event slider3  (float v) { p_pal_clock = v; updateCoeffs(); }
+    event slider4  (float v) { p_hw_quantize = v; updateCoeffs(); }
+    event slider5  (float v) { p_step_atten = v; updateCoeffs(); }
+    event slider6  (float v) { p_lfo_rate = v; updateCoeffs(); }
+    event slider7  (float v) { p_lfo_delay_ms = v; updateCoeffs(); }
+    event slider8  (float v) { p_lfo_pitch = v; updateCoeffs(); }
+    event slider9  (float v) { p_lfo_flt = v; updateCoeffs(); }
+
+    event slider10 (float v) { p_t1_oct = v; updateCoeffs(); }
+    event slider11 (float v) { p_t1_semi = v; updateCoeffs(); }
+    event slider12 (float v) { p_t1_fine = v; updateCoeffs(); }
+    event slider13 (float v) { p_t1_lvl = v; updateCoeffs(); }
+
+    event slider14 (float v) { p_t2_oct = v; updateCoeffs(); }
+    event slider15 (float v) { p_t2_semi = v; updateCoeffs(); }
+    event slider16 (float v) { p_t2_fine = v; updateCoeffs(); }
+    event slider17 (float v) { p_t2_lvl = v; updateCoeffs(); }
+
+    event slider18 (float v) { p_t3_oct = v; updateCoeffs(); }
+    event slider19 (float v) { p_t3_semi = v; updateCoeffs(); }
+    event slider20 (float v) { p_t3_fine = v; updateCoeffs(); }
+    event slider21 (float v) { p_t3_lvl = v; updateCoeffs(); }
+
+    event slider22 (float v) { p_lfsr_periodic = v; updateCoeffs(); }
+    event slider23 (float v) { p_lfsr_rate = v; updateCoeffs(); }
+    event slider24 (float v) { p_lfsr_16bit = v; updateCoeffs(); }
+    event slider25 (float v) { p_n4_lvl = v; updateCoeffs(); }
+
+    event slider26 (float v) { p_flt_cut = v; updateCoeffs(); }
+    event slider27 (float v) { p_flt_res = v; updateCoeffs(); }
+    event slider28 (float v) { p_flt_env = v; updateCoeffs(); }
+    event slider29 (float v) { p_flt_pol = v; updateCoeffs(); }
+    event slider30 (float v) { p_flt_dec_ms = v; updateCoeffs(); }
+    event slider31 (float v) { p_flt_acc = v; updateCoeffs(); }
+    event slider32 (float v) { p_flt_key = v; updateCoeffs(); }
+    event slider33 (float v) { p_flt_juno = v; updateCoeffs(); }
+
+    event slider34 (float v) { p_env_atk_ms = v; updateCoeffs(); }
+    event slider35 (float v) { p_env_dec_ms = v; updateCoeffs(); }
+    event slider36 (float v) { p_env_sus = v; updateCoeffs(); }
+    event slider37 (float v) { p_env_rel_ms = v; updateCoeffs(); }
+    event slider38 (float v) { p_vca_gate = v; updateCoeffs(); }
+
+    event slider39 (float v) { p_hpf_mode = v; updateCoeffs(); }
+    event slider40 (float v) { p_chorus = v; updateCoeffs(); }
+    event slider41 (float v) { p_master_db = v; updateCoeffs(); }
+
+    void triggerVoice (VoiceIdx idx, int note, float vel, bool doGlide)
+    {
+        voice_counter += 1;
+        let vel127 = vel * 127.0f;
+        let is_accent = (vel127 > 100.0f) ? ((vel127 - 100.0f) / 27.0f) : 0.0f;
+
+        v_active[idx] = 1;
+        v_note[idx]   = note;
+        v_vel[idx]    = vel;
+        v_accent[idx] = is_accent;
+        v_target_pitch[idx] = float (note);
+
+        if (!doGlide)
+        {
+            v_curr_pitch[idx] = float (note);
+            mono_curr_pitch = float (note);
+        }
+
+        v_age[idx]       = voice_counter;
+        v_lfo_timer[idx] = 0.0f;
+        v_lfo_gain[idx]  = (lfo_delay_spls <= 1.0f) ? 1.0f : 0.0f;
+
+        v_lfsr[idx] = (p_lfsr_16bit > 0.5f) ? 0x8000 : 0x4000;
+
+        v_env303[idx]     = 1.0f;
+        v_adsr_stage[idx] = 1;
+    }
+
+    void handleNoteOn (int note, float vel)
+    {
+        let was_held = (held_count > 0);
+        if (held_count < 32)
+        {
+            held_stack[StackIdx (held_count)] = note;
+            held_count += 1;
+        }
+
+        if (p_voicing_mono > 0.5f)
+        {
+            for (int i = 0; i < NUM_VOICES; ++i)
+            {
+                let vi = VoiceIdx (i);
+                v_curr_pitch[vi] = mono_curr_pitch;
+                triggerVoice (vi, note, vel, was_held);
+            }
+        }
+        else
+        {
+            var found_same = false;
+            var same_idx = VoiceIdx (0);
+            var found_free = false;
+            var free_idx = VoiceIdx (0);
+            var oldest_age = 2147483647;
+            var oldest_idx = VoiceIdx (0);
+
+            for (int i = 0; i < NUM_VOICES; ++i)
+            {
+                let vi = VoiceIdx (i);
+                if (v_active[vi] == 1 && v_note[vi] == note)
+                {
+                    found_same = true;
+                    same_idx = vi;
+                }
+
+                if (v_active[vi] == 0 && !found_free)
+                {
+                    found_free = true;
+                    free_idx = vi;
+                }
+
+                if (v_age[vi] < oldest_age)
+                {
+                    oldest_age = v_age[vi];
+                    oldest_idx = vi;
+                }
+            }
+
+            let target_idx = found_same ? same_idx : (found_free ? free_idx : oldest_idx);
+            triggerVoice (target_idx, note, vel, false);
+        }
+    }
+
+    void handleNoteOff (int note)
+    {
+        var idx = -1;
+        for (int i = 0; i < held_count; ++i)
+        {
+            if (held_stack[StackIdx (i)] == note && idx == -1)
+                idx = i;
+        }
+
+        if (idx >= 0)
+        {
+            for (int i = idx; i < held_count - 1; ++i)
+                held_stack[StackIdx (i)] = held_stack[StackIdx (i + 1)];
+            held_count -= 1;
+        }
+
+        if (p_voicing_mono > 0.5f)
+        {
+            if (held_count > 0)
+            {
+                let fallback = held_stack[StackIdx (held_count - 1)];
+                for (int i = 0; i < NUM_VOICES; ++i)
+                {
+                    let vi = VoiceIdx (i);
+                    v_note[vi] = fallback;
+                    v_target_pitch[vi] = float (fallback);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < NUM_VOICES; ++i)
+                    v_adsr_stage[VoiceIdx (i)] = 4;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < NUM_VOICES; ++i)
+            {
+                let vi = VoiceIdx (i);
+                if (v_active[vi] == 1 && v_note[vi] == note && v_adsr_stage[vi] != 4)
+                    v_adsr_stage[vi] = 4;
+            }
+        }
+    }
+
+    event midiIn (std::midi::Message m)
+    {
+        if (m.isNoteOn())
+        {
+            handleNoteOn (m.getNoteNumber(), m.getFloatVelocity());
+        }
+        else if (m.isNoteOff())
+        {
+            handleNoteOff (m.getNoteNumber());
+        }
+        else if (m.isPitchWheel())
+        {
+            midi_bend = float (m.getPitchWheelValue()) / 8192.0f;
+        }
+        else if (m.isController())
+        {
+            let cc = m.getControllerNumber();
+            if (cc == 1)
+            {
+                midi_mod = float (m.getControllerValue()) / 127.0f;
+            }
+            else if (cc == 123 || cc == 120)
+            {
+                held_count = 0;
+                for (int i = 0; i < NUM_VOICES; ++i)
+                {
+                    let vi = VoiceIdx (i);
+                    v_active[vi] = 0;
+                    v_adsr_stage[vi] = 0;
+                    v_adsr_val[vi] = 0.0f;
+                    v_vca_smooth[vi] = 0.0f;
+                }
+            }
+        }
+    }
+
+    void init()
+    {
+        for (int i = 0; i < NUM_VOICES; ++i)
+        {
+            let vi = VoiceIdx (i);
+            v_t1_ff[vi] = 1;
+            v_t2_ff[vi] = 0;
+            v_t3_ff[vi] = 1;
+            v_lfsr[vi]  = 0x4000;
+            v_n4_bit[vi] = 0;
+            v_tolerance[vi] = (float (i) - 2.5f) * 0.0022f;
+        }
+        updateCoeffs();
+    }
+
+    void main()
+    {
+        loop
+        {
+            let os_rate      = srate * float (OVERSAMPLE);
+            let postRate     = srate * float (POST_OS);
+            let ticks_per_os = psg_tick_rate / os_rate;
+
+            // 1. Global Juno LFO
+            lfo_phase += p_lfo_rate / srate;
+            if (lfo_phase >= 1.0f)
+                lfo_phase -= 1.0f;
+            let lfo_tri = 1.0f - 4.0f * abs (lfo_phase - 0.5f);
+
+            var sum_L = 0.0f;
+            var sum_R = 0.0f;
+
+            let is_mono   = p_voicing_mono > 0.5f;
+            let is_quant  = p_hw_quantize > 0.5f;
+            let is_4bit   = p_step_atten > 0.5f;
+            let is_juno_e = p_flt_juno > 0.5f;
+            let is_gate   = p_vca_gate > 0.5f;
+            let is_per    = p_lfsr_periodic > 0.5f;
+            let is_16b    = p_lfsr_16bit > 0.5f;
+            let r_mode    = int (floor (p_lfsr_rate + 0.5f));
+
+            // 2. Process 6 Polyphonic / Unison Voices
+            for (int i = 0; i < NUM_VOICES; ++i)
+            {
+                let vi = VoiceIdx (i);
+                if (v_active[vi] == 1)
+                {
+                    // Exponential 303 Glide
+                    v_curr_pitch[vi] += glide_coeff * (v_target_pitch[vi] - v_curr_pitch[vi]);
+                    if (i == 0)
+                        mono_curr_pitch = v_curr_pitch[vi];
+
+                    // LFO Delay Fade-In
+                    if (v_lfo_timer[vi] < lfo_delay_spls)
+                    {
+                        v_lfo_timer[vi] += 1.0f;
+                        v_lfo_gain[vi] = v_lfo_timer[vi] / max (1.0f, lfo_delay_spls);
+                    }
+                    else
+                    {
+                        v_lfo_gain[vi] = 1.0f;
+                    }
+                    let voice_lfo = lfo_tri * v_lfo_gain[vi] * (1.0f + midi_mod * 1.25f);
+
+                    // Envelopes
+                    let acc = v_accent[vi] * flt_accent_amt;
+                    let dec_303 = flt_303_dec * (1.0f + 0.45f * acc);
+                    v_env303[vi] += dec_303 * (0.0f - v_env303[vi]);
+
+                    var stage = v_adsr_stage[vi];
+                    var adsr  = v_adsr_val[vi];
+                    if (stage == 1)
+                    {
+                        adsr += env_atk * (1.06f - adsr);
+                        if (adsr >= 1.0f) { adsr = 1.0f; stage = 2; }
+                    }
+                    else if (stage == 2)
+                    {
+                        adsr += env_dec * (env_sus - adsr);
+                    }
+                    else if (stage == 3)
+                    {
+                        adsr = env_sus;
+                    }
+                    else if (stage == 4)
+                    {
+                        adsr += env_rel * (0.0f - adsr);
+                        if (adsr < 0.0001f)
+                        {
+                            adsr = 0.0f;
+                            v_active[vi] = 0;
+                            stage = 0;
+                        }
+                    }
+                    v_adsr_stage[vi] = stage;
+                    v_adsr_val[vi]   = adsr;
+
+                    // VCA Gain
+                    let target_vca = is_gate ? ((stage != 4 && stage != 0) ? 1.0f : 0.0f) : adsr;
+                    v_vca_smooth[vi] += 0.025f * (target_vca - v_vca_smooth[vi]);
+                    var vca_gain = v_vca_smooth[vi] * (0.65f + 0.35f * v_vel[vi]) * (1.0f + 0.45f * acc * v_env303[vi]);
+
+                    if (is_4bit)
+                    {
+                        let q_vca = sn4BitAtten (vca_gain);
+                        if (abs (q_vca - v_last_q_vca[vi]) > 0.04f)
+                            v_dc_thump[vi] += (q_vca - v_last_q_vca[vi]) * 0.35f;
+                        v_last_q_vca[vi] = q_vca;
+                        vca_gain = q_vca;
+                    }
+                    v_dc_thump[vi] *= 0.96f;
+
+                    // SN76489 10-Bit Period Calculation
+                    let spread = is_mono ? ((float (i) - 2.5f) * 0.055f) : v_tolerance[vi];
+                    let base_note = v_curr_pitch[vi] + (midi_bend * 2.0f) + (voice_lfo * lfo_pitch_amt) + spread;
+
+                    let f1 = 440.0f * pow (2.0f, (base_note + t1_semi_off - 69.0f) / 12.0f);
+                    let f2 = 440.0f * pow (2.0f, (base_note + t2_semi_off - 69.0f) / 12.0f);
+                    let f3 = 440.0f * pow (2.0f, (base_note + t3_semi_off - 69.0f) / 12.0f);
+
+                    var n1 = max (1.0f, min (1024.0f, psg_master_clk / (32.0f * max (16.0f, f1))));
+                    var n2 = max (1.0f, min (1024.0f, psg_master_clk / (32.0f * max (16.0f, f2))));
+                    var n3 = max (1.0f, min (1024.0f, psg_master_clk / (32.0f * max (16.0f, f3))));
+
+                    if (is_quant)
+                    {
+                        n1 = floor (n1 + 0.5f);
+                        n2 = floor (n2 + 0.5f);
+                        n3 = floor (n3 + 0.5f);
+                    }
+
+                    let n4 = (r_mode == 0) ? 16.0f : ((r_mode == 1) ? 32.0f : ((r_mode == 2) ? 64.0f : n3));
+
+                    let m1 = is_4bit ? sn4BitAtten (t1_lvl) : t1_lvl;
+                    let m2 = is_4bit ? sn4BitAtten (t2_lvl) : t2_lvl;
+                    let m3 = is_4bit ? sn4BitAtten (t3_lvl) : t3_lvl;
+                    let m4 = is_4bit ? sn4BitAtten (n4_lvl) : n4_lvl;
+
+                    // TB-303 ZDF Diode-Ladder Filter Setup
+                    let flt_env_sig = is_juno_e ? adsr : v_env303[vi];
+                    let key_shift   = (v_curr_pitch[vi] - 60.0f) * (100.0f * flt_key_follow);
+                    let mod_boost   = 1.0f + 0.55f * acc;
+
+                    var cutoff = p_flt_cut + key_shift + (voice_lfo * lfo_flt_amt) + (flt_env_sig * flt_env_depth * mod_boost * 6500.0f);
+                    cutoff = max (22.0f, min (os_rate * 0.42f, cutoff));
+
+                    var g = tan (PI * cutoff / os_rate);
+                    g = g / (1.0f + g);
+
+                    var g1 = tan (PI * min (os_rate * 0.44f, cutoff * 1.45f) / os_rate);
+                    g1 = g1 / (1.0f + g1);
+
+                    let res_k = min (3.72f, (flt_res_norm + 0.18f * acc) * 3.65f);
+
+                    // 8x Oversampled PSG + TB-303 + 4-Pole Anti-Aliasing Decimator Loop
+                    var voice_dec_out = 0.0f;
+                    for (int os = 0; os < OVERSAMPLE; ++os)
+                    {
+                        // Tone 1 with exact sub-tick pulse integration
+                        let prev_t1_ff = float (v_t1_ff[vi]);
+                        let prev_t1_cnt = v_t1_cnt[vi];
+                        v_t1_cnt[vi] -= ticks_per_os;
+                        var t1_sig = prev_t1_ff;
+                        if (v_t1_cnt[vi] <= 0.0f)
+                        {
+                            let alpha = max (0.0f, min (1.0f, prev_t1_cnt / ticks_per_os));
+                            while (v_t1_cnt[vi] <= 0.0f)
+                            {
+                                v_t1_cnt[vi] += n1;
+                                v_t1_ff[vi] = 1 - v_t1_ff[vi];
+                            }
+                            t1_sig = prev_t1_ff * alpha + float (v_t1_ff[vi]) * (1.0f - alpha);
+                        }
+
+                        // Tone 2 with exact sub-tick pulse integration
+                        let prev_t2_ff = float (v_t2_ff[vi]);
+                        let prev_t2_cnt = v_t2_cnt[vi];
+                        v_t2_cnt[vi] -= ticks_per_os;
+                        var t2_sig = prev_t2_ff;
+                        if (v_t2_cnt[vi] <= 0.0f)
+                        {
+                            let alpha = max (0.0f, min (1.0f, prev_t2_cnt / ticks_per_os));
+                            while (v_t2_cnt[vi] <= 0.0f)
+                            {
+                                v_t2_cnt[vi] += n2;
+                                v_t2_ff[vi] = 1 - v_t2_ff[vi];
+                            }
+                            t2_sig = prev_t2_ff * alpha + float (v_t2_ff[vi]) * (1.0f - alpha);
+                        }
+
+                        // Tone 3 with exact sub-tick pulse integration
+                        let prev_t3_ff = float (v_t3_ff[vi]);
+                        let prev_t3_cnt = v_t3_cnt[vi];
+                        v_t3_cnt[vi] -= ticks_per_os;
+                        var t3_sig = prev_t3_ff;
+                        if (v_t3_cnt[vi] <= 0.0f)
+                        {
+                            let alpha = max (0.0f, min (1.0f, prev_t3_cnt / ticks_per_os));
+                            while (v_t3_cnt[vi] <= 0.0f)
+                            {
+                                v_t3_cnt[vi] += n3;
+                                v_t3_ff[vi] = 1 - v_t3_ff[vi];
+                            }
+                            t3_sig = prev_t3_ff * alpha + float (v_t3_ff[vi]) * (1.0f - alpha);
+                        }
+
+                        // Ch 4 LFSR Noise with exact sub-tick edge integration
+                        let prev_n4_bit = float (v_n4_bit[vi]);
+                        let prev_n4_cnt = v_n4_cnt[vi];
+                        v_n4_cnt[vi] -= ticks_per_os;
+                        var n4_sig = prev_n4_bit;
+                        if (v_n4_cnt[vi] <= 0.0f)
+                        {
+                            let alpha = max (0.0f, min (1.0f, prev_n4_cnt / ticks_per_os));
+                            while (v_n4_cnt[vi] <= 0.0f)
+                            {
+                                v_n4_cnt[vi] += n4 * 2.0f;
+                                var lfsr = v_lfsr[vi];
+                                let lsb  = lfsr & 1;
+                                v_n4_bit[vi] = lsb;
+
+                                var fb_bit = 0;
+                                if (is_per)
+                                    fb_bit = lsb;
+                                else
+                                    fb_bit = is_16b ? ((lfsr & 1) ^ ((lfsr >> 3) & 1)) : ((lfsr & 1) ^ ((lfsr >> 1) & 1));
+
+                                lfsr = (lfsr >> 1) | (fb_bit << (is_16b ? 15 : 14));
+                                v_lfsr[vi] = lfsr;
+                            }
+                            n4_sig = prev_n4_bit * alpha + float (v_n4_bit[vi]) * (1.0f - alpha);
+                        }
+
+                        let psg_uni = (t1_sig * m1 + t2_sig * m2 + t3_sig * m3 + n4_sig * m4) * 0.28f + v_dc_thump[vi];
+
+                        let dc_hp = psg_uni - v_dc_x1[vi] + 0.9997f * v_dc_y1[vi];
+                        v_dc_x1[vi] = psg_uni;
+                        v_dc_y1[vi] = dc_hp;
+
+                        let fb_diode = fastTanh (v_s4[vi] * res_k * 1.15f) * 0.92f;
+                        let u_303 = fastTanh ((dc_hp * 1.65f) - fb_diode);
+
+                        v_s1[vi] += g1 * (u_303 - v_s1[vi]);
+                        v_s2[vi] += g  * (fastTanh (v_s1[vi] * 1.1f) - v_s2[vi]);
+                        v_s3[vi] += g  * (v_s2[vi] - v_s3[vi]);
+                        v_s4[vi] += g  * (v_s3[vi] - v_s4[vi]);
+
+                        // 4-pole (2x cascaded biquad) Butterworth anti-aliasing decimator
+                        let d1_out = dec_b0 * v_s4[vi] + v_dec1_z1[vi];
+                        v_dec1_z1[vi] = dec_b1 * v_s4[vi] - dec_a1 * d1_out + v_dec1_z2[vi];
+                        v_dec1_z2[vi] = dec_b2 * v_s4[vi] - dec_a2 * d1_out;
+
+                        let d2_out = dec_b0 * d1_out + v_dec2_z1[vi];
+                        v_dec2_z1[vi] = dec_b1 * d1_out - dec_a1 * d2_out + v_dec2_z2[vi];
+                        v_dec2_z2[vi] = dec_b2 * d1_out - dec_a2 * d2_out;
+
+                        voice_dec_out = d2_out;
+                    }
+
+                    let voice_out = voice_dec_out * vca_gain;
+                    let pan_r = is_mono ? 0.5f : (0.38f + (float (i) / float (NUM_VOICES - 1)) * 0.24f);
+                    sum_L += voice_out * (1.0f - pan_r);
+                    sum_R += voice_out * pan_r;
+                }
+            }
+
+            let mix_L = sum_L * 0.65f;
+            let mix_R = sum_R * 0.65f;
+
+            // 3. Juno Static High-Pass Filter
+            var hpf_L = 0.0f;
+            var hpf_R = 0.0f;
+            let hpf_m = int (floor (p_hpf_mode + 0.5f));
+            if (hpf_m == 0)
+            {
+                bass_lp_L += bass_alpha * (mix_L - bass_lp_L);
+                bass_lp_R += bass_alpha * (mix_R - bass_lp_R);
+                hpf_L = mix_L + bass_lp_L * 0.28f;
+                hpf_R = mix_R + bass_lp_R * 0.28f;
+            }
+            else
+            {
+                hpf_L = hpf_alpha * (hpf_y1_L + mix_L - hpf_x1_L);
+                hpf_x1_L = mix_L; hpf_y1_L = hpf_L;
+
+                hpf_R = hpf_alpha * (hpf_y1_R + mix_R - hpf_x1_R);
+                hpf_x1_R = mix_R; hpf_y1_R = hpf_R;
+            }
+
+            // 4. 2x Oversampled Juno-60/106 Stereo BBD Chorus & Master Saturation
+            let c_mode        = int (floor (p_chorus + 0.5f));
+            let chorusSmoothC = msToCoeffRate (15.0f, postRate);
+            let bbdAlpha      = 1.0f - exp (-TWO_PI * min (9500.0f, srate * 0.40f) / postRate);
+            let targetEn      = (c_mode > 0) ? 1.0f : 0.0f;
+
+            var postOutL = 0.0f;
+            var postOutR = 0.0f;
+
+            for (int pStep = 0; pStep < POST_OS; ++pStep)
+            {
+                // Linear upsampling into 2x post-stage
+                let inL = (pStep == 0) ? (0.5f * (prevHpfL + hpf_L)) : hpf_L;
+                let inR = (pStep == 0) ? (0.5f * (prevHpfR + hpf_R)) : hpf_R;
+
+                bbdBufL[BBDIdx (bbdWrite)] = inL;
+                bbdBufR[BBDIdx (bbdWrite)] = inR;
+
+                smoothChorusEn += chorusSmoothC * (targetEn - smoothChorusEn);
+
+                var outL = inL;
+                var outR = inR;
+
+                if (smoothChorusEn > 0.00001f)
+                {
+                    var modMs = 0.0f;
+                    if (c_mode == 1)
+                    {
+                        bbdLfo1 += 0.51f / postRate;
+                        if (bbdLfo1 >= 1.0f) bbdLfo1 -= 1.0f;
+                        modMs = 1.65f * softTriangle (bbdLfo1);
+                    }
+                    else if (c_mode == 2)
+                    {
+                        bbdLfo1 += 0.83f / postRate;
+                        if (bbdLfo1 >= 1.0f) bbdLfo1 -= 1.0f;
+                        modMs = 2.15f * softTriangle (bbdLfo1);
+                    }
+                    else if (c_mode == 3)
+                    {
+                        bbdLfo1 += 0.95f / postRate;
+                        if (bbdLfo1 >= 1.0f) bbdLfo1 -= 1.0f;
+                        bbdLfo2 += 6.80f / postRate;
+                        if (bbdLfo2 >= 1.0f) bbdLfo2 -= 1.0f;
+                        modMs = 0.85f * softTriangle (bbdLfo1) + 0.45f * softTriangle (bbdLfo2);
+                    }
+
+                    let delL = max (3.0f, (3.2f + modMs) * 0.001f * postRate);
+                    let delR = max (3.0f, (3.2f - modMs) * 0.001f * postRate);
+
+                    // Left 4-point Catmull-Rom read (forward fractional indexing: ri0 + rf -> ri0 + 1)
+                    let rpL   = float (bbdWrite) - delL;
+                    let ri0L  = int (floor (rpL));
+                    let rfL   = rpL - float (ri0L);
+                    let rawBbdL = catmullRom (
+                        bbdBufL[BBDIdx ((ri0L - 1) & BBD_MASK)],
+                        bbdBufL[BBDIdx ( ri0L      & BBD_MASK)],
+                        bbdBufL[BBDIdx ((ri0L + 1) & BBD_MASK)],
+                        bbdBufL[BBDIdx ((ri0L + 2) & BBD_MASK)],
+                        rfL
+                    );
+
+                    // Right 4-point Catmull-Rom read
+                    let rpR   = float (bbdWrite) - delR;
+                    let ri0R  = int (floor (rpR));
+                    let rfR   = rpR - float (ri0R);
+                    let rawBbdR = catmullRom (
+                        bbdBufR[BBDIdx ((ri0R - 1) & BBD_MASK)],
+                        bbdBufR[BBDIdx ( ri0R      & BBD_MASK)],
+                        bbdBufR[BBDIdx ((ri0R + 1) & BBD_MASK)],
+                        bbdBufR[BBDIdx ((ri0R + 2) & BBD_MASK)],
+                        rfR
+                    );
+
+                    bbdLp1L += bbdAlpha * (rawBbdL - bbdLp1L);
+                    bbdLp2L += bbdAlpha * (bbdLp1L - bbdLp2L);
+
+                    bbdLp1R += bbdAlpha * (rawBbdR - bbdLp1R);
+                    bbdLp2R += bbdAlpha * (bbdLp1R - bbdLp2R);
+
+                    let wetBbdL = fastTanh (bbdLp2L * 1.15f);
+                    let wetBbdR = fastTanh (bbdLp2R * 1.15f);
+
+                    let chorMixL = inL * 0.68f + wetBbdL * 0.58f;
+                    let chorMixR = inR * 0.68f + wetBbdR * 0.58f;
+
+                    outL = inL + smoothChorusEn * (chorMixL - inL);
+                    outR = inR + smoothChorusEn * (chorMixR - inR);
+                }
+
+                bbdWrite = (bbdWrite + 1) & BBD_MASK;
+
+                // Oversampled master saturation
+                let satL = fastTanh (outL * master_gain);
+                let satR = fastTanh (outR * master_gain);
+
+                // 2x Post-Stage 4th-Order Butterworth Decimation Filter
+                let py1L = pb0_1 * satL + pb1_1 * paa1X1L + pb2_1 * paa1X2L - pa1_1 * paa1Y1L - pa2_1 * paa1Y2L;
+                paa1X2L = paa1X1L; paa1X1L = satL;
+                paa1Y2L = paa1Y1L; paa1Y1L = py1L;
+
+                postOutL = pb0_2 * py1L + pb1_2 * paa2X1L + pb2_2 * paa2X2L - pa1_2 * paa2Y1L - pa2_2 * paa2Y2L;
+                paa2X2L = paa2X1L; paa2X1L = py1L;
+                paa2Y2L = paa2Y1L; paa2Y1L = postOutL;
+
+                let py1R = pb0_1 * satR + pb1_1 * paa1X1R + pb2_1 * paa1X2R - pa1_1 * paa1Y1R - pa2_1 * paa1Y2R;
+                paa1X2R = paa1X1R; paa1X1R = satR;
+                paa1Y2R = paa1Y1R; paa1Y1R = py1R;
+
+                postOutR = pb0_2 * py1R + pb1_2 * paa2X1R + pb2_2 * paa2X2R - pa1_2 * paa2Y1R - pa2_2 * paa2Y2R;
+                paa2X2R = paa2X1R; paa2X1R = py1R;
+                paa2Y2R = paa2Y1R; paa2Y1R = postOutR;
+            }
+
+            prevHpfL = hpf_L;
+            prevHpfR = hpf_R;
+
+            out <- float<2> (postOutL, postOutR);
+            advance();
+        }
+    }
+}
